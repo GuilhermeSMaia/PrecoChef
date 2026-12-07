@@ -3,6 +3,7 @@ package org.controlers.auth;
 import org.auth.AuthService;
 import org.controlers.DTO.AuthDTO;
 import org.eclipse.microprofile.jwt.JsonWebToken;
+import org.jboss.logging.Logger;
 import org.entity.Usuarios;
 import org.repository.UsuarioRepository;
 
@@ -17,6 +18,8 @@ import jakarta.ws.rs.core.Response;
 // cadastro e login. Quem se cadastra pelo site é sempre "user"; o admin inicial é criado na inicialização (AdminInicial)
 @Path("/auth")
 public class AuthResource {
+    private static final Logger LOG = Logger.getLogger(AuthResource.class);
+
     @Inject
     UsuarioRepository usuarioRepository;
     @Inject
@@ -54,13 +57,22 @@ public class AuthResource {
     @POST
     @Path("/login")
     public Response login(AuthDTO.Login dto) {
-        if (dto == null) return erro(Response.Status.BAD_REQUEST, "Dados obrigatórios");
-        Usuarios usuario = usuarioRepository.findByEmail(dto.email);
-        // mesma mensagem (e mesmo tempo) para e-mail inexistente e senha errada: não revela quais e-mails têm conta
-        if (!authService.senhaConfere(dto.senha, usuario == null ? null : usuario.senhaHash)) {
-            return erro(Response.Status.UNAUTHORIZED, "E-mail ou senha inválidos");
+        if (dto == null || dto.email == null || dto.email.isBlank() || dto.senha == null || dto.senha.isEmpty()) {
+            return erro(Response.Status.BAD_REQUEST, "Informe seu e-mail e sua senha");
         }
-        return Response.ok(new AuthDTO.Resposta(authService.gerarToken(usuario), usuario)).build();
+        try {
+            Usuarios usuario = usuarioRepository.findByEmail(dto.email);
+            // mesma mensagem (e mesmo tempo) para e-mail inexistente e senha errada: não revela quais e-mails têm conta
+            if (!authService.senhaConfere(dto.senha, usuario == null ? null : usuario.senhaHash)) {
+                return erro(Response.Status.UNAUTHORIZED, "E-mail ou senha inválidos");
+            }
+            return Response.ok(new AuthDTO.Resposta(authService.gerarToken(usuario), usuario)).build();
+        } catch (RuntimeException e) {
+            // banco fora do ar, falha ao assinar o token etc.: é erro do sistema, não do usuário.
+            // o detalhe fica só no log; o front recebe uma mensagem genérica
+            LOG.error("Erro no sistema durante o login", e);
+            return erro(Response.Status.INTERNAL_SERVER_ERROR, "Erro no sistema ao entrar. Tente novamente em instantes.");
+        }
     }
 
     // confere se o token ainda vale e devolve os dados atuais do usuário (ex.: role alterada)

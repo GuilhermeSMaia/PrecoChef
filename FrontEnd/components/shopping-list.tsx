@@ -1,28 +1,25 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
-import { useRouter } from "next/navigation"
+import { useState } from "react"
+import Link from "next/link"
 import { useShoppingList } from "@/context/shopping-list-context"
+import { useAuth } from "@/context/auth-context"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
-import { Input } from "@/components/ui/input"
 import { Separator } from "@/components/ui/separator"
-import { Trash2, FileDown, Save, ShoppingCart, Plus, Minus, Loader2 } from "lucide-react"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
+import { Trash2, RotateCcw, ShoppingCart, Plus, Minus, Loader2, LogIn, CheckCircle2, AlertCircle } from "lucide-react"
 import { useToast } from "@/components/ui/use-toast"
 import { exportarListaPdf } from "@/lib/exportar-lista-pdf"
-import { apiFetch, mensagemDeErro } from "@/lib/api"
-import { useAuth } from "@/context/auth-context"
-import type { ShoppingItem } from "@/lib/types"
-
-const CHAVE_NOME = "shoppingListName"
-const NOME_PADRAO = "Minha Lista de Compras"
-
-// resposta de GET/PUT /lista
-interface ListaSalva {
-  nome: string
-  itens: ShoppingItem[]
-  atualizadaEm: string
-}
 
 const formatarDataHora = (iso: string) =>
   new Date(iso).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })
@@ -31,93 +28,152 @@ export function ShoppingList() {
   const {
     items,
     carregado,
-    substituirItens,
+    erroCarregar,
+    recarregar,
+    salvando,
+    salvaEm,
+    temUltimaFinalizada,
     removeItem,
     updateQuantity,
     clearList,
+    finalizar,
+    refazerUltima,
     getTotalByMarket,
     getTotalSavings,
     getTotalItems,
     getTotalValue,
   } = useShoppingList()
+  const { usuario, carregando: carregandoAuth } = useAuth()
   const { toast } = useToast()
-  const router = useRouter()
-  const { usuario } = useAuth()
-  const [listName, setListName] = useState(NOME_PADRAO)
-  const [salvando, setSalvando] = useState(false)
-  const [salvaEm, setSalvaEm] = useState<string | null>(null)
-  const listaBuscadaPara = useRef<number | null>(null)
+  const [finalizando, setFinalizando] = useState(false)
+  const [refazendo, setRefazendo] = useState(false)
+  const [confirmarRefazer, setConfirmarRefazer] = useState(false)
 
-  // o nome da lista sobrevive a ir para o login e voltar
-  useEffect(() => {
+  // gera o PDF e só então guarda a lista como "última finalizada" (e a esvazia).
+  // exportarListaPdf abre a aba antes do primeiro await, por isso é chamada logo no clique
+  const handleFinalizar = async () => {
+    const pdf = exportarListaPdf("Lista de Compras", items)
+    setFinalizando(true)
     try {
-      const salvo = localStorage.getItem(CHAVE_NOME)
-      if (salvo) setListName(salvo)
-    } catch {}
-  }, [])
+      try {
+        await pdf
+      } catch (error) {
+        console.error("Erro ao gerar PDF:", error)
+        toast({ title: "Erro ao gerar PDF", description: "Tente novamente.", variant: "destructive" })
+        return
+      }
 
-  const mudarNome = (nome: string) => {
-    setListName(nome)
-    try {
-      localStorage.setItem(CHAVE_NOME, nome)
-    } catch {}
-  }
-
-  // ao entrar na conta: se a lista do navegador está vazia, traz a lista salva no servidor
-  useEffect(() => {
-    if (!usuario || !carregado || listaBuscadaPara.current === usuario.id) return
-    listaBuscadaPara.current = usuario.id
-
-    apiFetch("/lista")
-      .then(async (response) => {
-        if (response.status !== 200) return // 204 = ainda não salvou nenhuma
-        const lista: ListaSalva = await response.json()
-        setSalvaEm(lista.atualizadaEm)
-        if (items.length === 0 && lista.itens.length > 0) {
-          substituirItens(lista.itens)
-          mudarNome(lista.nome || NOME_PADRAO)
-          toast({ title: "Lista recuperada", description: `Carregamos a lista salva em ${formatarDataHora(lista.atualizadaEm)}.` })
-        }
+      await finalizar()
+      toast({
+        title: "Compra finalizada",
+        description: "Sua lista foi guardada. Use \"Refazer última lista\" para montá-la de novo.",
       })
-      .catch((error) => console.error("Erro ao buscar lista salva:", error))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [usuario, carregado])
-
-  const handleExportPDF = async () => {
-    try {
-      await exportarListaPdf(listName, items)
-    } catch (error) {
-      console.error("Erro ao gerar PDF:", error)
-      toast({ title: "Erro ao gerar PDF", description: "Tente novamente.", variant: "destructive" })
-    }
-  }
-
-  // salvar exige login; sem login a lista continua só no navegador
-  const handleSaveList = async () => {
-    if (!usuario) {
-      router.push("/login?redirect=/lista&motivo=salvar")
-      return
-    }
-
-    setSalvando(true)
-    try {
-      const response = await apiFetch("/lista", {
-        method: "PUT",
-        body: JSON.stringify({ nome: listName, itens: items }),
-      })
-      if (!response.ok) throw new Error(await mensagemDeErro(response, "Não foi possível salvar a lista"))
-      const lista: ListaSalva = await response.json()
-      setSalvaEm(lista.atualizadaEm)
-      toast({ title: "Lista salva", description: "Sua lista de compras foi salva na sua conta." })
     } catch (error) {
       toast({
-        title: "Erro ao salvar",
+        title: "Erro ao finalizar",
         description: error instanceof Error ? error.message : "Tente novamente.",
         variant: "destructive",
       })
     } finally {
-      setSalvando(false)
+      setFinalizando(false)
     }
+  }
+
+  const handleRefazer = async () => {
+    setConfirmarRefazer(false)
+    setRefazendo(true)
+    try {
+      await refazerUltima()
+      toast({ title: "Lista refeita", description: "Os itens da última lista finalizada estão de volta." })
+    } catch (error) {
+      toast({
+        title: "Erro ao refazer a lista",
+        description: error instanceof Error ? error.message : "Tente novamente.",
+        variant: "destructive",
+      })
+    } finally {
+      setRefazendo(false)
+    }
+  }
+
+  // com a lista atual vazia não há o que perder; com itens, pede confirmação antes de trocar
+  const pedirRefazer = () => {
+    if (items.length === 0) handleRefazer()
+    else setConfirmarRefazer(true)
+  }
+
+  const botaoRefazer = (
+    <Button
+      variant="outline"
+      size="sm"
+      onClick={pedirRefazer}
+      disabled={refazendo || finalizando}
+      className="gap-1 theme-transition"
+    >
+      {refazendo ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
+      Refazer última lista
+    </Button>
+  )
+
+  const dialogoRefazer = (
+    <AlertDialog open={confirmarRefazer} onOpenChange={setConfirmarRefazer}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Refazer a última lista?</AlertDialogTitle>
+          <AlertDialogDescription>
+            Os itens da sua lista atual serão substituídos pelos da última lista que você finalizou.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancelar</AlertDialogCancel>
+          <AlertDialogAction onClick={handleRefazer}>Substituir</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+
+  if (carregandoAuth || (usuario && !carregado && !erroCarregar)) {
+    return (
+      <div className="flex justify-center py-12">
+        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+      </div>
+    )
+  }
+
+  if (!usuario) {
+    return (
+      <div className="text-center py-12 bg-muted/30 rounded-lg theme-transition">
+        <ShoppingCart className="mx-auto h-12 w-12 text-muted-foreground mb-4" />
+        <h3 className="text-xl font-medium mb-2">Entre para montar sua lista</h3>
+        <p className="text-muted-foreground mb-6">
+          Sua lista de compras fica salva na sua conta, e você a encontra em qualquer dispositivo.
+        </p>
+        <div className="flex flex-col sm:flex-row gap-2 justify-center">
+          <Button asChild className="gap-2 theme-transition">
+            <Link href="/login?redirect=/lista&motivo=lista">
+              <LogIn className="h-4 w-4" />
+              Entrar
+            </Link>
+          </Button>
+          <Button asChild variant="outline" className="theme-transition">
+            <Link href="/cadastro?redirect=/lista&motivo=lista">Criar conta</Link>
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
+  if (erroCarregar) {
+    return (
+      <div className="text-center py-12 bg-muted/30 rounded-lg theme-transition">
+        <AlertCircle className="mx-auto h-12 w-12 text-destructive mb-4" />
+        <h3 className="text-xl font-medium mb-2">Não foi possível carregar sua lista</h3>
+        <p className="text-muted-foreground mb-6">{erroCarregar}</p>
+        <Button onClick={recarregar} className="theme-transition">
+          Tentar novamente
+        </Button>
+      </div>
+    )
   }
 
   const totalByMarket = getTotalByMarket()
@@ -140,53 +196,41 @@ export function ShoppingList() {
         <ShoppingCart className="mx-auto h-12 w-12 text-muted-foreground mb-4" />
         <h3 className="text-xl font-medium mb-2">Sua lista está vazia</h3>
         <p className="text-muted-foreground mb-6">Adicione produtos à sua lista para começar a economizar.</p>
-        <Button asChild className="theme-transition">
-          <a href="/produtos">Ver produtos</a>
-        </Button>
-        {!usuario && (
-          <p className="mt-4 text-sm text-muted-foreground">
-            Já salvou uma lista? <a href="/login?redirect=/lista">Entre na sua conta</a> para recuperá-la.
-          </p>
-        )}
+        <div className="flex flex-col sm:flex-row gap-2 justify-center">
+          <Button asChild className="theme-transition">
+            <Link href="/produtos">Ver produtos</Link>
+          </Button>
+          {temUltimaFinalizada && botaoRefazer}
+        </div>
       </div>
     )
   }
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between">
-        <Input
-          value={listName}
-          onChange={(e) => mudarNome(e.target.value)}
-          className="text-lg font-medium max-w-md theme-transition"
-        />
+      <div className="flex flex-col-reverse sm:flex-row gap-4 items-start sm:items-center justify-between">
+        <p className="flex items-center gap-1 text-xs text-muted-foreground" aria-live="polite">
+          {salvando ? (
+            <>
+              <Loader2 className="h-3 w-3 animate-spin" />
+              Salvando…
+            </>
+          ) : salvaEm ? (
+            <>
+              <CheckCircle2 className="h-3 w-3" />
+              Salva na sua conta em {formatarDataHora(salvaEm)}
+            </>
+          ) : null}
+        </p>
 
         <div className="flex flex-wrap gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleSaveList}
-            disabled={salvando}
-            className="gap-1 theme-transition"
-            title={usuario ? "Salvar na sua conta" : "Entre na sua conta para salvar"}
-          >
-            {salvando ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-            {usuario ? "Salvar" : "Entrar para salvar"}
-          </Button>
-          <Button variant="outline" size="sm" onClick={handleExportPDF} className="gap-1 theme-transition">
-            <FileDown className="h-4 w-4" />
-            Exportar PDF
-          </Button>
+          {temUltimaFinalizada && botaoRefazer}
           <Button variant="outline" size="sm" onClick={clearList} className="gap-1 theme-transition">
             <Trash2 className="h-4 w-4" />
             Limpar
           </Button>
         </div>
       </div>
-
-      {usuario && salvaEm && (
-        <p className="-mt-3 text-xs text-muted-foreground">Salva na sua conta em {formatarDataHora(salvaEm)}</p>
-      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 space-y-6">
@@ -293,12 +337,24 @@ export function ShoppingList() {
                 </div>
               )}
             </CardContent>
-            <CardFooter>
-              <Button className="w-full theme-transition">Finalizar compra</Button>
+            <CardFooter className="flex-col gap-2">
+              <Button
+                className="w-full gap-2 theme-transition"
+                onClick={handleFinalizar}
+                disabled={finalizando || refazendo}
+              >
+                {finalizando && <Loader2 className="h-4 w-4 animate-spin" />}
+                Finalizar compra
+              </Button>
+              <p className="text-xs text-muted-foreground text-center">
+                Gera o PDF da lista e a guarda como sua última lista.
+              </p>
             </CardFooter>
           </Card>
         </div>
       </div>
+
+      {dialogoRefazer}
     </div>
   )
 }

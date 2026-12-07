@@ -12,16 +12,30 @@ export interface Usuario {
   role: Role
 }
 
+// por que o login/cadastro falhou:
+// - credenciais: e-mail ou senha inválidos (401)
+// - dados: o que foi digitado não passou na validação, ou o e-mail já tem conta (400/409)
+// - sistema: o servidor está fora do ar ou deu erro interno; não é culpa de quem digitou
+export type TipoErroAuth = "credenciais" | "dados" | "sistema"
+
+export interface ErroAuth {
+  tipo: TipoErroAuth
+  mensagem: string
+}
+
 type AuthContextType = {
   usuario: Usuario | null
   // true enquanto confere, ao abrir o site, se o token salvo ainda vale
   carregando: boolean
   isAdmin: boolean
-  // devolvem uma mensagem de erro, ou null em caso de sucesso
-  login: (email: string, senha: string) => Promise<string | null>
-  registrar: (nome: string, email: string, senha: string) => Promise<string | null>
+  // devolvem o erro, ou null em caso de sucesso
+  login: (email: string, senha: string) => Promise<ErroAuth | null>
+  registrar: (nome: string, email: string, senha: string) => Promise<ErroAuth | null>
   logout: () => void
 }
+
+const ERRO_SISTEMA = "Erro no sistema. Tente novamente em instantes."
+const ERRO_CONEXAO = "Não foi possível conectar ao servidor. Verifique sua internet ou tente novamente em instantes."
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined)
 
@@ -44,16 +58,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .finally(() => setCarregando(false))
   }, [])
 
-  const entrar = useCallback(async (caminho: string, corpo: object, erroPadrao: string) => {
+  const entrar = useCallback(async (caminho: string, corpo: object, erroPadrao: string): Promise<ErroAuth | null> => {
+    let response: Response
     try {
-      const response = await apiFetch(caminho, { method: "POST", body: JSON.stringify(corpo) })
-      if (!response.ok) return mensagemDeErro(response, erroPadrao)
+      response = await apiFetch(caminho, { method: "POST", body: JSON.stringify(corpo) })
+    } catch (error) {
+      // fetch só lança quando nem chegou resposta: servidor desligado, sem internet, CORS
+      console.error("Erro de conexão no login/cadastro:", error)
+      return { tipo: "sistema", mensagem: ERRO_CONEXAO }
+    }
+
+    if (response.status >= 500) {
+      console.error(`Erro ${response.status} do servidor no login/cadastro`)
+      return { tipo: "sistema", mensagem: await mensagemDeErro(response, ERRO_SISTEMA) }
+    }
+    if (response.status === 401) {
+      return { tipo: "credenciais", mensagem: await mensagemDeErro(response, "E-mail ou senha inválidos") }
+    }
+    if (!response.ok) {
+      return { tipo: "dados", mensagem: await mensagemDeErro(response, erroPadrao) }
+    }
+
+    try {
       const data: { token: string; usuario: Usuario } = await response.json()
       gravarToken(data.token)
       setUsuario(data.usuario)
       return null
-    } catch {
-      return "Não foi possível conectar ao servidor"
+    } catch (error) {
+      console.error("Resposta inválida do servidor no login/cadastro:", error)
+      return { tipo: "sistema", mensagem: ERRO_SISTEMA }
     }
   }, [])
 
